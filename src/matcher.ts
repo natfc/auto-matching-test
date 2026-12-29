@@ -2,7 +2,7 @@ import { db } from "./db";
 
 type TransactionRow = {
   id: string;
-  amount: number;
+  amount_cents: number;
   label: string;
   date: Date;
 };
@@ -11,8 +11,8 @@ type InvoiceRow = {
   id: string;
   supplier_name: string;
   invoice_number: string;
-  tax_free_total: number;
-  vat_amount: number;
+  tax_free_total_cents: number;
+  vat_amount_cents: number;
   due_date: string;
 };
 
@@ -48,8 +48,8 @@ function findMatch(
   const candidates = invoices
     .filter(
       (invoice) =>
-        invoice.tax_free_total + invoice.vat_amount ===
-        Math.abs(transaction.amount),
+        invoice.tax_free_total_cents + invoice.vat_amount_cents ===
+        -transaction.amount_cents,
     )
     .filter((invoice) => {
       const diff = dayDiff(transaction.date, invoice.due_date);
@@ -113,7 +113,7 @@ export async function runAutoMatching(companySiren: string): Promise<void> {
     } catch (e) {
       console.error(
         `skip transaction ${transaction.id} ` +
-          `(label=${JSON.stringify(transaction.label)}, amount=${transaction.amount})`,
+          `(label=${JSON.stringify(transaction.label)}, amount_cents=${transaction.amount_cents})`,
         e,
       );
     }
