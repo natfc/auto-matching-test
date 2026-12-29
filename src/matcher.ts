@@ -60,10 +60,18 @@ function findMatch(
     return null;
   }
 
-  const scored = candidates.map((invoice) => ({
-    invoice,
-    score: scoreCandidate(transaction, invoice),
-  }));
+  const scored = candidates.map((invoice) => {
+    try {
+      return { invoice, score: scoreCandidate(transaction, invoice) };
+    } catch (e) {
+      throw new Error(
+        `scoring failed for invoice ${invoice.id} ` +
+          `(supplier_name=${JSON.stringify(invoice.supplier_name)}, ` +
+          `invoice_number=${JSON.stringify(invoice.invoice_number)})`,
+        { cause: e },
+      );
+    }
+  });
   scored.sort((a, b) => a.score - b.score);
   return scored[0].invoice;
 }
@@ -101,7 +109,11 @@ export async function runAutoMatching(companySiren: string): Promise<void> {
       );
       matched++;
     } catch (e) {
-      console.log("skip", e);
+      console.error(
+        `skip transaction ${transaction.id} ` +
+          `(label=${JSON.stringify(transaction.label)}, amount=${transaction.amount})`,
+        e,
+      );
     }
   }
 
