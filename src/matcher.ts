@@ -97,9 +97,11 @@ export async function runAutoMatching(companySiren: string): Promise<void> {
 
   let matched = 0;
 
+  const candidates = await getCandidates(company.id);
+
   for (const transaction of transactions) {
     try {
-      const invoice = findMatch(transaction, await getCandidates(company.id));
+      const invoice = findMatch(transaction, candidates);
       if (!invoice) {
         continue;
       }
