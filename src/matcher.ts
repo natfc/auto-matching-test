@@ -84,6 +84,48 @@ async function getCandidates(companyId: string): Promise<InvoiceRow[]> {
   return rows;
 }
 
+// Drops every match whose invoice was picked by more than one transaction in this
+// run. Keeping one of them would be arbitrary (first come, first served), so none is
+// kept: when in doubt, leave the transactions unmatched. Duplicates are logged.
+function excludeDuplicateMatches(
+  matches: { transaction: TransactionRow; invoice: InvoiceRow }[],
+): { transaction: TransactionRow; invoice: InvoiceRow }[] {
+  const byInvoice = new Map<string, typeof matches>();
+  for (const m of matches) {
+    byInvoice.set(m.invoice.id, [...(byInvoice.get(m.invoice.id) ?? []), m]);
+  }
+  const duplicates = [...byInvoice.values()].filter((group) => group.length > 1);
+
+  for (const group of duplicates) {
+    const { invoice } = group[0];
+    console.warn(
+      `invoice ${invoice.id} picked by ${group.length} transactions ` +
+        `(supplier_name=${JSON.stringify(invoice.supplier_name)}, ` +
+        `invoice_number=${JSON.stringify(invoice.invoice_number)}, ` +
+        `total_cents=${invoice.tax_free_total_cents + invoice.vat_amount_cents}, ` +
+        `due_date=${invoice.due_date})`,
+    );
+    for (const { transaction } of group) {
+      console.warn(
+        `  - transaction ${transaction.id} ` +
+          `(label=${JSON.stringify(transaction.label)}, ` +
+          `amount_cents=${transaction.amount_cents}, ` +
+          // pg parses `date` columns as local midnight: format in local time too
+          // (toISOString would print the previous day east of UTC).
+          `date=${transaction.date.toLocaleDateString("sv-SE")})`,
+      );
+    }
+  }
+  console.warn(
+    `${duplicates.length} invoices picked by several transactions: ` +
+      `their transactions are left unmatched`,
+  );
+
+  return [...byInvoice.values()]
+    .filter((group) => group.length === 1)
+    .flat();
+}
+
 export async function runAutoMatching(companySiren: string): Promise<void> {
   const {
     rows: [company],
@@ -120,6 +162,8 @@ export async function runAutoMatching(companySiren: string): Promise<void> {
     }
   }
 
+  const uniqueMatches = excludeDuplicateMatches(matches);
+
   // One statement for all matches: atomic (all or nothing) and a single round trip.
   const { rowCount: matched } = await db.query(
     `update transaction t
@@ -127,8 +171,8 @@ export async function runAutoMatching(companySiren: string): Promise<void> {
        from unnest($1::uuid[], $2::uuid[]) as m(transaction_id, invoice_id)
       where t.id = m.transaction_id`,
     [
-      matches.map((m) => m.transaction.id),
-      matches.map((m) => m.invoice.id),
+      uniqueMatches.map((m) => m.transaction.id),
+      uniqueMatches.map((m) => m.invoice.id),
     ],
   );
 
