@@ -99,9 +99,9 @@ export async function runAutoMatching(companySiren: string): Promise<void> {
     [company.id],
   );
 
-  let matched = 0;
-
   const candidates = await getCandidates(company.id);
+
+  const matches: { transaction: TransactionRow; invoice: InvoiceRow }[] = [];
 
   for (const transaction of transactions) {
     try {
@@ -110,11 +110,7 @@ export async function runAutoMatching(companySiren: string): Promise<void> {
         continue;
       }
 
-      await db.query(
-        `update transaction set matched_invoice_id = $1 where id = $2`,
-        [invoice.id, transaction.id],
-      );
-      matched++;
+      matches.push({ transaction, invoice });
     } catch (e) {
       console.error(
         `skip transaction ${transaction.id} ` +
@@ -123,6 +119,18 @@ export async function runAutoMatching(companySiren: string): Promise<void> {
       );
     }
   }
+
+  // One statement for all matches: atomic (all or nothing) and a single round trip.
+  const { rowCount: matched } = await db.query(
+    `update transaction t
+        set matched_invoice_id = m.invoice_id
+       from unnest($1::uuid[], $2::uuid[]) as m(transaction_id, invoice_id)
+      where t.id = m.transaction_id`,
+    [
+      matches.map((m) => m.transaction.id),
+      matches.map((m) => m.invoice.id),
+    ],
+  );
 
   console.log(`Matched ${matched} of ${transactions.length} transactions`);
 }
