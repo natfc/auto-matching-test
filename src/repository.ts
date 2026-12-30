@@ -32,16 +32,18 @@ export async function getTransactionsToMatch(
   return rows;
 }
 
-// Invoices that can still receive a payment. `Paid` is deliberately kept: we don't
-// know who sets it or what it means (see FINDINGS.md). An invoice already matched to
-// a live transaction is excluded with the same condition as the unique index.
+// Invoices that can still receive a payment. `Paid` is excluded: an incorrect match
+// is worse than none, and a debit matching an invoice already settled is as likely a
+// second payment as its settlement (to confirm with product: who sets `Paid`?). An
+// invoice already matched to a live transaction is excluded with the same condition
+// as the unique index.
 export async function getCandidates(companyId: string): Promise<InvoiceRow[]> {
   const { rows } = await db.query(
     `select b.*
      from buying_invoice b
      where b.company_id = $1
        and b.deleted_at is null
-       and b.invoice_status <> 'Cancelled'
+       and b.invoice_status not in ('Cancelled', 'Paid')
        and b.due_date is not null
        and not exists (
          select 1 from transaction t
