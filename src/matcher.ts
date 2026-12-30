@@ -142,9 +142,22 @@ function findMatch(
   return scored[0].invoice;
 }
 
+// Invoices that can still receive a payment. `Paid` is deliberately kept: we don't
+// know who sets it or what it means (see FINDINGS.md). An invoice already matched to
+// a live transaction is excluded with the same condition as the unique index.
 async function getCandidates(companyId: string): Promise<InvoiceRow[]> {
   const { rows } = await db.query(
-    `select * from buying_invoice where company_id = $1`,
+    `select b.*
+     from buying_invoice b
+     where b.company_id = $1
+       and b.deleted_at is null
+       and b.invoice_status <> 'Cancelled'
+       and b.due_date is not null
+       and not exists (
+         select 1 from transaction t
+         where t.matched_invoice_id = b.id
+           and t.deleted_at is null
+       )`,
     [companyId],
   );
   return rows;
@@ -199,11 +212,18 @@ export async function runAutoMatching(companySiren: string): Promise<void> {
     companySiren,
   ]);
 
+  // Transactions that may pay a supplier invoice: outgoing, booked (a pending one
+  // may still change or disappear), not deleted, and not already matched (never
+  // overwrite a match, possibly made by hand).
   const { rows: transactions } = await db.query<TransactionRow>(
     `select transaction.*
      from transaction
      join account on account.id = transaction.account_id
-     where account.company_id = $1`,
+     where account.company_id = $1
+       and transaction.amount_cents < 0
+       and transaction.status = 'Booked'
+       and transaction.deleted_at is null
+       and transaction.matched_invoice_id is null`,
     [company.id],
   );
 
