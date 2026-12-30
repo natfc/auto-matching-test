@@ -4,6 +4,7 @@ type TransactionRow = {
   id: string;
   amount_cents: number;
   label: string;
+  reference: string | null;
   date: Date;
 };
 
@@ -41,9 +42,57 @@ function scoreCandidate(
   return score;
 }
 
+// Invoice number -> invoice, over ALL invoices of the company (not only those that
+// fit a transaction's amount and window): we must tell "the cited invoice exists but
+// doesn't fit" from "the cited number is unknown". Empty / NULL numbers are skipped,
+// otherwise they would match anything.
+function indexByInvoiceNumber(invoices: InvoiceRow[]): Map<string, InvoiceRow> {
+  const index = new Map<string, InvoiceRow>();
+  for (const invoice of invoices) {
+    const normalizedNumber = invoice.invoice_number?.trim().toLowerCase();
+    if (normalizedNumber) {
+      index.set(normalizedNumber, invoice);
+    }
+  }
+  return index;
+}
+
+// The invoice a transaction explicitly says it pays, from its `reference` column or
+// a whole word of its label (never a substring: "sfr" must not match "sfri").
+// - null: the transaction cites no known invoice number
+// - "abstain": it cites something we can't trust (unknown reference, or several
+//   different invoices)
+// - an invoice: the one it cites
+function citedInvoice(
+  transaction: TransactionRow,
+  invoicesByNumber: Map<string, InvoiceRow>,
+): InvoiceRow | "abstain" | null {
+  const reference = transaction.reference?.trim().toLowerCase();
+  if (reference && !invoicesByNumber.has(reference)) {
+    return "abstain";
+  }
+
+  const words = transaction.label.trim().toLowerCase().split(/\s+/);
+  const cited = new Set(
+    [reference, ...words]
+      .map((word) => (word ? invoicesByNumber.get(word) : undefined))
+      .filter((invoice) => invoice !== undefined),
+  );
+
+  if (cited.size === 0) {
+    return null;
+  }
+  if (cited.size > 1) {
+    return "abstain";
+  }
+  return [...cited][0];
+}
+
 function findMatch(
   transaction: TransactionRow,
   invoices: InvoiceRow[],
+  invoicesByNumber: Map<string, InvoiceRow>,
+  citedInvoiceIds: Set<string>,
 ): InvoiceRow | null {
   const candidates = invoices
     .filter(
@@ -56,11 +105,28 @@ function findMatch(
       return diff >= -30 && diff <= 3;
     });
 
-  if (candidates.length === 0) {
+  // An explicit invoice number decides, not the score: either the cited invoice is
+  // a candidate and it's the match, or it isn't and we abstain. Never fall back on
+  // another invoice: the transaction says it pays something else.
+  const cited = citedInvoice(transaction, invoicesByNumber);
+  if (cited === "abstain") {
+    return null;
+  }
+  if (cited) {
+    return candidates.find((invoice) => invoice.id === cited.id) ?? null;
+  }
+
+  // No number cited: an invoice cited by another transaction is reserved for it,
+  // so that this one doesn't take it by proximity.
+  const available = candidates.filter(
+    (invoice) => !citedInvoiceIds.has(invoice.id),
+  );
+
+  if (available.length === 0) {
     return null;
   }
 
-  const scored = candidates.map((invoice) => {
+  const scored = available.map((invoice) => {
     try {
       return { invoice, score: scoreCandidate(transaction, invoice) };
     } catch (e) {
@@ -142,12 +208,25 @@ export async function runAutoMatching(companySiren: string): Promise<void> {
   );
 
   const candidates = await getCandidates(company.id);
+  const invoicesByNumber = indexByInvoiceNumber(candidates);
+  const citedInvoiceIds = new Set<string>();
+  for (const transaction of transactions) {
+    const cited = citedInvoice(transaction, invoicesByNumber);
+    if (cited && cited !== "abstain") {
+      citedInvoiceIds.add(cited.id);
+    }
+  }
 
   const matches: { transaction: TransactionRow; invoice: InvoiceRow }[] = [];
 
   for (const transaction of transactions) {
     try {
-      const invoice = findMatch(transaction, candidates);
+      const invoice = findMatch(
+        transaction,
+        candidates,
+        invoicesByNumber,
+        citedInvoiceIds,
+      );
       if (!invoice) {
         continue;
       }
