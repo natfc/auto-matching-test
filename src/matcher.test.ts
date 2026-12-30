@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dayDiff, normalizeLabel } from "./matcher";
+import { dayDiff, normalizeLabel } from "./matching";
 
 describe("matcher", () => {
   it("normalizes labels", () => {

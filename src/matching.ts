@@ -1,0 +1,187 @@
+// Pure matching logic: no database access, testable with in-memory data.
+
+export type TransactionRow = {
+  id: string;
+  amount_cents: number;
+  label: string;
+  reference: string | null;
+  date: Date;
+};
+
+export type InvoiceRow = {
+  id: string;
+  supplier_name: string;
+  invoice_number: string;
+  tax_free_total_cents: number;
+  vat_amount_cents: number;
+  due_date: string;
+};
+
+export type Match = { transaction: TransactionRow; invoice: InvoiceRow };
+
+export function normalizeLabel(value: string): string {
+  return value.trim().toLowerCase();
+}
+
+export function dayDiff(a: Date | string, b: Date | string): number {
+  return Math.floor((new Date(a).getTime() - new Date(b).getTime()) / 86400000);
+}
+
+export function scoreCandidate(
+  transaction: TransactionRow,
+  invoice: InvoiceRow,
+): number {
+  const label = normalizeLabel(transaction.label);
+  let score = Math.abs(dayDiff(transaction.date, invoice.due_date));
+
+  if (
+    label.includes(normalizeLabel(invoice.supplier_name)) ||
+    label.includes(normalizeLabel(invoice.invoice_number))
+  ) {
+    score -= 100;
+  }
+
+  return score;
+}
+
+// Invoice number -> invoice, over ALL invoices of the company (not only those that
+// fit a transaction's amount and window): we must tell "the cited invoice exists but
+// doesn't fit" from "the cited number is unknown". Empty / NULL numbers are skipped,
+// otherwise they would match anything.
+export function indexByInvoiceNumber(
+  invoices: InvoiceRow[],
+): Map<string, InvoiceRow> {
+  const index = new Map<string, InvoiceRow>();
+  for (const invoice of invoices) {
+    const normalizedNumber = invoice.invoice_number?.trim().toLowerCase();
+    if (normalizedNumber) {
+      index.set(normalizedNumber, invoice);
+    }
+  }
+  return index;
+}
+
+// The invoice a transaction explicitly says it pays, from its `reference` column or
+// a whole word of its label (never a substring: "sfr" must not match "sfri").
+// - null: the transaction cites no known invoice number
+// - "abstain": it cites something we can't trust (unknown reference, or several
+//   different invoices)
+// - an invoice: the one it cites
+export function citedInvoice(
+  transaction: TransactionRow,
+  invoicesByNumber: Map<string, InvoiceRow>,
+): InvoiceRow | "abstain" | null {
+  const reference = transaction.reference?.trim().toLowerCase();
+  if (reference && !invoicesByNumber.has(reference)) {
+    return "abstain";
+  }
+
+  const words = transaction.label.trim().toLowerCase().split(/\s+/);
+  const cited = new Set(
+    [reference, ...words]
+      .map((word) => (word ? invoicesByNumber.get(word) : undefined))
+      .filter((invoice) => invoice !== undefined),
+  );
+
+  if (cited.size === 0) {
+    return null;
+  }
+  if (cited.size > 1) {
+    return "abstain";
+  }
+  return [...cited][0];
+}
+
+export function findMatch(
+  transaction: TransactionRow,
+  invoices: InvoiceRow[],
+  invoicesByNumber: Map<string, InvoiceRow>,
+  citedInvoiceIds: Set<string>,
+): InvoiceRow | null {
+  const candidates = invoices
+    .filter(
+      (invoice) =>
+        invoice.tax_free_total_cents + invoice.vat_amount_cents ===
+        -transaction.amount_cents,
+    )
+    .filter((invoice) => {
+      const diff = dayDiff(transaction.date, invoice.due_date);
+      return diff >= -30 && diff <= 3;
+    });
+
+  // An explicit invoice number decides, not the score: either the cited invoice is
+  // a candidate and it's the match, or it isn't and we abstain. Never fall back on
+  // another invoice: the transaction says it pays something else.
+  const cited = citedInvoice(transaction, invoicesByNumber);
+  if (cited === "abstain") {
+    return null;
+  }
+  if (cited) {
+    return candidates.find((invoice) => invoice.id === cited.id) ?? null;
+  }
+
+  // No number cited: an invoice cited by another transaction is reserved for it,
+  // so that this one doesn't take it by proximity.
+  const available = candidates.filter(
+    (invoice) => !citedInvoiceIds.has(invoice.id),
+  );
+
+  if (available.length === 0) {
+    return null;
+  }
+
+  const scored = available.map((invoice) => {
+    try {
+      return { invoice, score: scoreCandidate(transaction, invoice) };
+    } catch (e) {
+      throw new Error(
+        `scoring failed for invoice ${invoice.id} ` +
+          `(supplier_name=${JSON.stringify(invoice.supplier_name)}, ` +
+          `invoice_number=${JSON.stringify(invoice.invoice_number)})`,
+        { cause: e },
+      );
+    }
+  });
+  scored.sort((a, b) => a.score - b.score);
+  return scored[0].invoice;
+}
+
+// Drops every match whose invoice was picked by more than one transaction in this
+// run. Keeping one of them would be arbitrary (first come, first served), so none is
+// kept: when in doubt, leave the transactions unmatched. Duplicates are logged.
+export function excludeDuplicateMatches(matches: Match[]): Match[] {
+  const byInvoice = new Map<string, typeof matches>();
+  for (const m of matches) {
+    byInvoice.set(m.invoice.id, [...(byInvoice.get(m.invoice.id) ?? []), m]);
+  }
+  const duplicates = [...byInvoice.values()].filter(
+    (group) => group.length > 1,
+  );
+
+  for (const group of duplicates) {
+    const { invoice } = group[0];
+    console.warn(
+      `invoice ${invoice.id} picked by ${group.length} transactions ` +
+        `(supplier_name=${JSON.stringify(invoice.supplier_name)}, ` +
+        `invoice_number=${JSON.stringify(invoice.invoice_number)}, ` +
+        `total_cents=${invoice.tax_free_total_cents + invoice.vat_amount_cents}, ` +
+        `due_date=${invoice.due_date})`,
+    );
+    for (const { transaction } of group) {
+      console.warn(
+        `  - transaction ${transaction.id} ` +
+          `(label=${JSON.stringify(transaction.label)}, ` +
+          `amount_cents=${transaction.amount_cents}, ` +
+          // pg parses `date` columns as local midnight: format in local time too
+          // (toISOString would print the previous day east of UTC).
+          `date=${transaction.date.toLocaleDateString("sv-SE")})`,
+      );
+    }
+  }
+  console.warn(
+    `${duplicates.length} invoices picked by several transactions: ` +
+      `their transactions are left unmatched`,
+  );
+
+  return [...byInvoice.values()].filter((group) => group.length === 1).flat();
+}
