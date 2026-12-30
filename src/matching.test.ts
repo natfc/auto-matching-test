@@ -247,6 +247,48 @@ describe("findMatch", () => {
   });
 });
 
+describe("findMatch supplier name in the label", () => {
+  it("prefers the supplier whose full name is in the label (e4)", () => {
+    const tx = transaction({
+      label: "VIR TRANSFERT SFRI SARL",
+      date: "2026-07-06",
+    });
+    const sfr = invoice({ supplier_name: "SFR", due_date: "2026-07-06" });
+    const sfri = invoice({
+      supplier_name: "SFRI SARL",
+      due_date: "2026-07-08",
+    });
+    expect(match(tx, [sfr, sfri])).toBe(sfri);
+  });
+
+  it("does not crash on a NULL supplier name (e13-1)", () => {
+    const tx = transaction({ label: "PRLV SEPA ASSURANCE" });
+    const inv = invoice({ supplier_name: null as unknown as string });
+    expect(match(tx, [inv])).toBe(inv);
+  });
+
+  it("gives no bonus for an empty invoice number (e13-2)", () => {
+    const tx = transaction({ label: "PRLV SEPA SAGE", date: "2026-01-27" });
+    const sage = invoice({ supplier_name: "Sage SAS", due_date: "2026-01-26" });
+    const qonto = invoice({
+      supplier_name: "Qonto",
+      invoice_number: "",
+      due_date: "2026-02-15",
+    });
+    expect(match(tx, [sage, qonto])).toBe(sage);
+  });
+
+  it("matches a multi-word supplier name", () => {
+    const tx = transaction({ label: "VIR SEPA CABINET BERNARD CONSEIL" });
+    const near = invoice({ supplier_name: "Other", due_date: "2026-05-15" });
+    const named = invoice({
+      supplier_name: "Cabinet Bernard Conseil",
+      due_date: "2026-06-01",
+    });
+    expect(match(tx, [near, named])).toBe(named);
+  });
+});
+
 describe("excludeDuplicateMatches", () => {
   const pair = (tx: TransactionRow, inv: InvoiceRow): Match => ({
     transaction: tx,

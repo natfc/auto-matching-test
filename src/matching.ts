@@ -39,17 +39,27 @@ export function dayDiff(a: Date | string, b: Date | string): number {
   return (calendarDay(a) - calendarDay(b)) / 86400000;
 }
 
+// Whether `name` appears in `label` as whole words: " sfr " is not in
+// " vir transfert sfri sarl ", while " sfri sarl " is. A NULL or empty name is
+// never mentioned (an empty string would otherwise be "contained" in anything).
+function mentions(label: string, name: string | null): boolean {
+  const words = (value: string) => value.trim().toLowerCase().split(/\s+/);
+  if (!name?.trim()) {
+    return false;
+  }
+  return ` ${words(label).join(" ")} `.includes(` ${words(name).join(" ")} `);
+}
+
+// Lower is better: days between the transaction and the due date, minus a bonus
+// when the label names the supplier. Invoice numbers are not looked at here: a
+// transaction citing a known number is decided before scoring (see findMatch).
 export function scoreCandidate(
   transaction: TransactionRow,
   invoice: InvoiceRow,
 ): number {
-  const label = normalizeLabel(transaction.label);
   let score = Math.abs(dayDiff(transaction.date, invoice.due_date));
 
-  if (
-    label.includes(normalizeLabel(invoice.supplier_name)) ||
-    label.includes(normalizeLabel(invoice.invoice_number))
-  ) {
+  if (mentions(transaction.label, invoice.supplier_name)) {
     score -= 100;
   }
 
@@ -155,6 +165,7 @@ export function findMatch(
     }
   });
   scored.sort((a, b) => a.score - b.score);
+
   return scored[0].invoice;
 }
 
