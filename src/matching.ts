@@ -23,8 +23,20 @@ export function normalizeLabel(value: string): string {
   return value.trim().toLowerCase();
 }
 
+// Calendar day of a date, as a UTC timestamp at midnight. Transaction dates come
+// from pg as a Date at local midnight, due dates as a "YYYY-MM-DD" string: both are
+// reduced to their year / month / day, so no time zone or DST shift can creep in.
+function calendarDay(value: Date | string): number {
+  if (typeof value === "string") {
+    const [year, month, day] = value.slice(0, 10).split("-").map(Number);
+    return Date.UTC(year, month - 1, day);
+  }
+  return Date.UTC(value.getFullYear(), value.getMonth(), value.getDate());
+}
+
+// Number of calendar days from b to a (positive when a is after b).
 export function dayDiff(a: Date | string, b: Date | string): number {
-  return Math.floor((new Date(a).getTime() - new Date(b).getTime()) / 86400000);
+  return (calendarDay(a) - calendarDay(b)) / 86400000;
 }
 
 export function scoreCandidate(

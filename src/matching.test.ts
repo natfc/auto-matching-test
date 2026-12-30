@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   citedInvoice,
+  dayDiff,
   excludeDuplicateMatches,
   findMatch,
   indexByInvoiceNumber,
@@ -122,6 +123,37 @@ describe("citedInvoice", () => {
       reference: "F-2026-00251",
     });
     expect(citedInvoice(tx, index)).toBe("abstain");
+  });
+});
+
+describe("dayDiff", () => {
+  // Transaction dates come from pg as local midnight, due dates as "YYYY-MM-DD".
+  it("counts calendar days between a local date and a date string", () => {
+    expect(dayDiff(localDate("2026-05-15"), "2026-05-11")).toBe(4);
+    expect(dayDiff(localDate("2026-05-15"), "2026-05-15")).toBe(0);
+  });
+
+  it("is not shifted by daylight saving time", () => {
+    // 2026-03-29 is the switch to summer time in Europe/Paris.
+    expect(dayDiff(localDate("2026-03-29"), "2026-04-28")).toBe(-30);
+  });
+});
+
+describe("findMatch date window: due date from 3 days before to 30 days after", () => {
+  it.each([
+    ["2026-05-12", "3 days before", true],
+    ["2026-05-11", "4 days before", false],
+    ["2026-06-14", "30 days after", true],
+    ["2026-06-15", "31 days after", false],
+  ])("due date %s (%s): matched=%s", (dueDate, _, expected) => {
+    const inv = invoice({ due_date: dueDate });
+    const tx = transaction({ date: "2026-05-15" });
+    expect(match(tx, [inv]) === inv).toBe(expected);
+  });
+
+  it("includes 30 days after across a daylight saving switch (e7)", () => {
+    const inv = invoice({ due_date: "2026-04-28" });
+    expect(match(transaction({ date: "2026-03-29" }), [inv])).toBe(inv);
   });
 });
 
