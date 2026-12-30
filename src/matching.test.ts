@@ -289,6 +289,34 @@ describe("findMatch supplier name in the label", () => {
   });
 });
 
+describe("findMatch with equivalent candidates", () => {
+  it("abstains when two invoices get the same best score (e2)", () => {
+    const tx = transaction({
+      label: "PRLV SEPA FACT 0512",
+      date: "2026-05-12",
+    });
+    const bureauVallee = invoice({
+      supplier_name: "Bureau Vallée",
+      due_date: "2026-05-15",
+    });
+    const lyreco = invoice({
+      supplier_name: "Lyreco France",
+      due_date: "2026-05-15",
+    });
+    expect(match(tx, [bureauVallee, lyreco])).toBeNull();
+  });
+
+  it("still picks the best one when it is strictly better", () => {
+    const tx = transaction({
+      label: "PRLV SEPA FACT 0512",
+      date: "2026-05-12",
+    });
+    const closer = invoice({ due_date: "2026-05-14" });
+    const farther = invoice({ due_date: "2026-05-15" });
+    expect(match(tx, [closer, farther])).toBe(closer);
+  });
+});
+
 describe("excludeDuplicateMatches", () => {
   const pair = (tx: TransactionRow, inv: InvoiceRow): Match => ({
     transaction: tx,

@@ -166,6 +166,24 @@ export function findMatch(
   });
   scored.sort((a, b) => a.score - b.score);
 
+  // Two invoices equally good: picking one would be arbitrary, so abstain and log
+  // them (product decision to confirm: should such ties ever be resolved?).
+  const tied = scored.filter(({ score }) => score === scored[0].score);
+  if (tied.length > 1) {
+    console.warn(
+      `transaction ${transaction.id} left unmatched: ${tied.length} equivalent invoices ` +
+        `(label=${JSON.stringify(transaction.label)}, ` +
+        `amount_cents=${transaction.amount_cents}, ` +
+        `invoices=${tied
+          .map(
+            ({ invoice }) =>
+              `${invoice.id} ${JSON.stringify(invoice.supplier_name)} due ${invoice.due_date}`,
+          )
+          .join(" | ")})`,
+    );
+    return null;
+  }
+
   return scored[0].invoice;
 }
 
